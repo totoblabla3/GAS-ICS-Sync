@@ -1,5 +1,23 @@
 # GAS-ICS-Sync
 
+## Hardened Yandex → Google configuration (this fork)
+
+Use a fresh standalone Apps Script project and copy **all** upstream .gs files from this fork, plus its appsscript.json manifest (enable manifest display in Project Settings). Enable the advanced Calendar service if necessary. Do not follow the original upstream copy link below: it contains the unmodified script.
+
+1. Create a dedicated, unshared secondary Google calendar and copy its Calendar ID from settings.
+2. In Apps Script Project Settings → Script properties, add `YANDEX_ICS_URL` (direct secret HTTPS iCal export URL from Yandex) and `TARGET_CALENDAR_ID` (the dedicated calendar ID).
+3. Run `startSync` manually, review the consent scopes and execution log, and check titles/time zones and recurring events in the test calendar.
+4. Run `install` only after successful testing; the default interval is 15 minutes. No deployment is required. `uninstall` removes sync triggers.
+
+Never commit the secret URL, share this project with untrusted users, or copy real calendar data into issue reports. Rotate any previously exposed secret. Confirm your organization permits transferring event metadata to Google.
+
+Changes: HTTPS certificate verification enabled, redirects disabled, source host restricted to Yandex Calendar, no automatic external update checks, no Tasks or mail permissions, owned-calendar event scopes, explicit secondary calendar ID, lock to prevent overlapping sync, sanitized fetch/API errors, private destination events, no attendee/organizer copying or invitation notifications, no reminders, no descriptions/locations/conference/source links. Event title, timing, recurrence and busy/free status are retained. Automatic deletion is disabled by default; cancelled/removed events may remain until manually removed. Existing native Google events are not deduplicated. The destination calendar must remain unshared: private visibility alone is not a full access-control boundary.
+
+This is a targeted hardening change, not a full security audit. Live Apps Script execution, recurrence behavior and Yandex redirect behavior have not been verified. If fetch returns 3xx, obtain the direct HTTPS iCal URL rather than disabling TLS or redirect restrictions.
+
+---
+
+
 ### ⚠️⚠️ This project is looking for contributors and people to help answer questions! Please message @developers on the Discord! ⚠️⚠️
 
 This is a standalone script (that consists of multiple files). The purpose is to sync ics/ical calendars to Google Calendar. Google Calendar *can* already do this, but updates only happen once every 12 or even 24 hrs. This script can be run much more frequently.

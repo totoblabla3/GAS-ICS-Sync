@@ -128,49 +128,36 @@ function deleteAllTriggers(){
  * @return {Array.string} The ressources fetched from the specified URLs
  */
 function fetchSourceCalendars(sourceCalendarURLs){
-  var result = []
-  for (var source of sourceCalendarURLs){
-    var url = source[0].replace("webcal://", "https://");
-    var colorId = source[1];
-
-    try {
-      callWithBackoff(function() {
-        var urlResponse = UrlFetchApp.fetch(url, { 'validateHttpsCertificates' : false, 'muteHttpExceptions' : true });
-        if (urlResponse.getResponseCode() == 200){
-          var icsContent = urlResponse.getContentText()
-          const icsRegex = RegExp("(BEGIN:VCALENDAR.*?END:VCALENDAR)", "s")
-          var urlContent = icsRegex.exec(icsContent);
-          if (urlContent == null){
-            // Microsoft Outlook has a bug that sometimes results in incorrectly formatted ics files. This tries to fix that problem.
-            // Add END:VEVENT for every BEGIN:VEVENT that's missing it
-            const veventRegex = /BEGIN:VEVENT(?:(?!END:VEVENT).)*?(?=.BEGIN|.END:VCALENDAR|$)/sg;
-            icsContent = icsContent.replace(veventRegex, (match) => match + "\nEND:VEVENT");
-
-            // Add END:VCALENDAR if missing
-            if (!icsContent.endsWith("END:VCALENDAR")){
-                icsContent += "\nEND:VCALENDAR";
-            }
-            urlContent = icsRegex.exec(icsContent)
-            if (urlContent == null){
-              Logger.log("[ERROR] Incorrect ics/ical URL: " + url)
-              reportOverallFailure = true;
-              return
-            }
-            Logger.log("[WARNING] Microsoft is incorrectly formatting ics/ical at: " + url)
-          }
-          result.push([urlContent[0], colorId]);
-          return;
-        }
-        else{ //Throw here to make callWithBackoff run again
-          throw "Error: Encountered HTTP error " + urlResponse.getResponseCode() + " when accessing " + url;
-        }
-      }, defaultMaxRetries);
+  var result = [];
+  for (var source of sourceCalendarURLs) {
+    var url = source[0];
+    if (!/^https:\/\/calendar(?:\.360)?\.yandex\.ru\//i.test(url)) {
+      reportOverallFailure = true;
+      continue;
     }
-    catch (e) {
+    try {
+      var response = UrlFetchApp.fetch(url, {
+        validateHttpsCertificates: true,
+        followRedirects: false,
+        muteHttpExceptions: true
+      });
+      if (response.getResponseCode() !== 200) {
+        Logger.log("Calendar fetch failed: HTTP " + response.getResponseCode());
+        reportOverallFailure = true;
+        continue;
+      }
+      var ics = response.getContentText().trim();
+      if (!ics.startsWith("BEGIN:VCALENDAR") || !ics.endsWith("END:VCALENDAR")) {
+        Logger.log("Invalid calendar response.");
+        reportOverallFailure = true;
+        continue;
+      }
+      result.push([ics, source[1]]);
+    } catch (e) {
+      Logger.log("Calendar fetch failed.");
       reportOverallFailure = true;
     }
   }
-
   return result;
 }
 
@@ -182,21 +169,11 @@ function fetchSourceCalendars(sourceCalendarURLs){
  * @return {Calendar} The calendar retrieved or created
  */
 function setupTargetCalendar(targetCalendarName){
-  var targetCalendar = Calendar.CalendarList.list({showHidden: true, maxResults: 250}).items.filter(function(cal) {
-    return ((cal.summaryOverride || cal.summary) == targetCalendarName) &&
-                (cal.accessRole == "owner" || cal.accessRole == "writer");
-  })[0];
-
-  if(targetCalendar == null){
-    Logger.log("Creating Calendar: " + targetCalendarName);
-    targetCalendar = Calendar.newCalendar();
-    targetCalendar.summary = targetCalendarName;
-    targetCalendar.description = "Created by GAS";
-    targetCalendar.timeZone = Calendar.Settings.get("timezone").value;
-    targetCalendar = Calendar.Calendars.insert(targetCalendar);
+  var target = Calendar.CalendarList.get(targetCalendarName);
+  if (!target || target.primary || target.accessRole !== "owner") {
+    throw new Error("Target must be a dedicated secondary calendar owned by the current account.");
   }
-
-  return targetCalendar;
+  return target;
 }
 
 /**
@@ -313,7 +290,7 @@ function filterResults(events){
           let result = regex.test(event.getFirstPropertyValue(filter.parameter).toString()) ^ (filter.type == "exclude");
           if (!result && event.hasProperty('recurrence-id')){
             let id = event.getFirstPropertyValue('uid');
-            Logger.log(`Filtering recurrence instance of ${id} at ${event.getFirstPropertyValue('dtstart').toICALString()}`);
+            Logger.log("Filtering recurrence instance.");
             let indx = events.findIndex((e) => e.getFirstPropertyValue('uid') == id && !e.hasProperty('recurrence-id'));
             if (!events[indx].hasProperty('exdate')){
               events[indx].addProperty(new ICAL.Property('exdate'));
@@ -325,7 +302,7 @@ function filterResults(events){
         } 
       }
       catch(e){
-        Logger.log(e);
+        Logger.log("Filter failed.");
         return (filter.type == "exclude");
       }
     });
@@ -600,7 +577,7 @@ function processEvent(event, calendarTz){
   //------------------------ Save instance overrides ------------------------
   //----------- To make sure the parent event is actually created -----------
   if (event.hasProperty('recurrence-id')){
-    Logger.log("Saving event instance for later: " + newEvent.recurringEventId);
+    Logger.log("Saving event instance for later.");
     recurringEvents.push(newEvent);
     return;
   }
@@ -609,14 +586,14 @@ function processEvent(event, calendarTz){
     if (needsUpdate){
       if (modifyExistingEvents){
         oldEvent = calendarEvents[index]
-        Logger.log("Updating existing event " + newEvent.extendedProperties.private["id"]);
+        Logger.log("Updating existing event.");
         try{
           newEvent = callWithBackoff(function(){
-            return Calendar.Events.update(newEvent, targetCalendarId, calendarEvents[index].id);
+            return Calendar.Events.update(newEvent, targetCalendarId, calendarEvents[index].id, {sendUpdates: "none"});
           }, defaultMaxRetries);
         }
         catch (e){
-          Logger.log(`Operation failed with error "${e}"`);
+          Logger.log("Calendar operation failed.");
           reportOverallFailure = true;
         }
         if (newEvent != null && emailSummary){
@@ -626,14 +603,14 @@ function processEvent(event, calendarTz){
     }
     else{
       if (addEventsToCalendar){
-        Logger.log("Adding new event " + newEvent.extendedProperties.private["id"]);
+        Logger.log("Adding new event.");
         try{
           newEvent = callWithBackoff(function(){
-            return Calendar.Events.insert(newEvent, targetCalendarId);
+            return Calendar.Events.insert(newEvent, targetCalendarId, {sendUpdates: "none"});
           }, defaultMaxRetries);
         }
         catch (e){
-          Logger.log(`Operation failed with error "${e}"`);
+          Logger.log("Calendar operation failed.");
           reportOverallFailure = true;
         }
         if (newEvent != null && emailSummary){
@@ -658,7 +635,7 @@ function createEvent(event, calendarTz){
 
   var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, icalEvent.toString(), Utilities.Charset.UTF_8).toString();
   if(calendarEventsMD5s.indexOf(digest) >= 0){
-    Logger.log("Skipping unchanged Event " + event.getFirstPropertyValue('uid').toString());
+    Logger.log("Skipping unchanged event.");
     return;
   }
 
@@ -690,25 +667,7 @@ function createEvent(event, calendarTz){
     };
   }
 
-  if (addAttendees && event.hasProperty('attendee')){
-    newEvent.attendees = [];
-    for (var att of icalEvent.attendees){
-      var mail = parseAttendeeMail(att.toICALString());
-      if (mail != null){
-        var newAttendee = {'email' : mail };
-
-        var name = parseAttendeeName(att.toICALString());
-        if (name != null)
-          newAttendee['displayName'] = name;
-
-        var resp = parseAttendeeResp(att.toICALString());
-        if (resp != null)
-          newAttendee['responseStatus'] = resp;
-
-        newEvent.attendees.push(newAttendee);
-      }
-    }
-  }
+  // Do not copy attendees.
 
   if (event.hasProperty('status')){
     var status = event.getFirstPropertyValue('status').toString().toLowerCase();
@@ -716,13 +675,7 @@ function createEvent(event, calendarTz){
       newEvent.status = status;
   }
 
-  if (event.hasProperty('url') && event.getFirstPropertyValue('url').toString().substring(0,4) == 'http'){
-    newEvent.source = callWithBackoff(function() {
-          return Calendar.newEventSource();
-        }, defaultMaxRetries);
-    newEvent.source.url = event.getFirstPropertyValue('url').toString();
-    newEvent.source.title = 'link';
-  }
+  // Do not copy source links.
 
   if (event.hasProperty('sequence')){
     //newEvent.sequence = icalEvent.sequence; Currently disabled as it is causing issues with recurrence exceptions
@@ -733,32 +686,14 @@ function createEvent(event, calendarTz){
   else if (event.hasProperty('summary'))
     newEvent.summary = icalEvent.summary;
 
-  if (event.hasProperty('organizer')){
-    var organizerName = event.getFirstProperty('organizer').getParameter('cn');
-    var organizerMail = event.getFirstProperty('organizer').getParameter('mailto');
-    newEvent.organizer = callWithBackoff(function() {
-          return Calendar.newEventOrganizer();
-        }, defaultMaxRetries);
-    if (organizerName)
-      newEvent.organizer.displayName = organizerName.toString();
-    if (organizerMail)
-      newEvent.organizer.email = organizerMail.toString();
-
-    if (addOrganizerToTitle && organizerName){
-        newEvent.summary = organizerName + ": " + newEvent.summary;
-    }
-  }
+  // Do not copy the source organizer identity.
 
   if (addCalToTitle && event.hasProperty('parentCal')){
     var calName = event.getFirstPropertyValue('parentCal');
     newEvent.summary = "(" + calName + ") " + newEvent.summary;
   }
 
-  if (event.hasProperty('description'))
-    newEvent.description = icalEvent.description;
-
-  if (event.hasProperty('location'))
-    newEvent.location = icalEvent.location;
+  // Data minimization: omit descriptions, locations and conference links.
 
   var validVisibilityValues = ["default", "public", "private", "confidential"];
   if ( validVisibilityValues.includes(overrideVisibility.toLowerCase()) ) {
@@ -845,14 +780,7 @@ function createEvent(event, calendarTz){
     newEvent.extendedProperties.private['rec-id'] = newEvent.extendedProperties.private['id'] + "_" + newEvent.recurringEventId;
   }
 
-  if (event.hasProperty('color')){
-    let colorID = event.getFirstPropertyValue('color').toString();
-    if (Object.keys(CalendarApp.EventColor).includes(colorID)){
-      newEvent.colorId = CalendarApp.EventColor[colorID];
-    }else if(Object.values(CalendarApp.EventColor).includes(colorID)){
-      newEvent.colorId = colorID;
-    }; //else unsupported value
-  }
+  // Source color customization is disabled; no CalendarApp access needed.
 
   return newEvent;
 }
@@ -864,7 +792,7 @@ function createEvent(event, calendarTz){
  * @param {Calendar.Event} recEvent - The event instance to process
  */
 function processEventInstance(recEvent){
-  Logger.log("ID: " + recEvent.extendedProperties.private["id"] + " | Date: "+ recEvent.recurringEventId);
+  Logger.log("Processing recurring instance.");
 
   var eventInstanceToPatch = callWithBackoff(function(){
     return Calendar.Events.list(targetCalendarId,
@@ -897,7 +825,7 @@ function processEventInstance(recEvent){
     if (modifyExistingEvents){
       Logger.log("Updating existing event instance");
       callWithBackoff(function(){
-        Calendar.Events.update(recEvent, targetCalendarId, eventInstanceToPatch[0].id);
+        Calendar.Events.update(recEvent, targetCalendarId, eventInstanceToPatch[0].id, {sendUpdates: "none"});
       }, defaultMaxRetries);
     }
   }
@@ -905,7 +833,7 @@ function processEventInstance(recEvent){
     if (addEventsToCalendar){
       Logger.log("No Instance matched, adding as new event!");
       callWithBackoff(function(){
-        Calendar.Events.insert(recEvent, targetCalendarId);
+        Calendar.Events.insert(recEvent, targetCalendarId, {sendUpdates: "none"});
       }, defaultMaxRetries);
     }
   }
@@ -929,14 +857,14 @@ function processEventCleanup(){
         )
       )
       {
-        Logger.log("Deleting old event " + currentID);
+        Logger.log("Deleting old managed event.");
         try{
           callWithBackoff(function(){
-            Calendar.Events.remove(targetCalendarId, calendarEvents[i].id);
+            Calendar.Events.remove(targetCalendarId, calendarEvents[i].id, {sendUpdates: "none"});
           }, defaultMaxRetries);
         }
         catch (e){
-          Logger.log(`Operation failed with error "${e}"`);
+          Logger.log("Calendar operation failed.");
           reportOverallFailure = true;
         }
 
@@ -1307,10 +1235,10 @@ function callWithBackoff(func, maxRetries) {
             }) ) {
         throw err;
       } else if ( tries > maxRetries) {
-        Logger.log(`Error, giving up after trying ${maxRetries} times [${err}]`);
+        Logger.log(`Error, giving up after trying ${maxRetries} times`);
         return null;
       } else {
-        Logger.log( "Error, Retrying... [" + err  +"]");
+        Logger.log("Error, retrying...");
         Utilities.sleep (Math.pow(2,tries)*100) +
                             (Math.round(Math.random() * 100));
       }
@@ -1323,30 +1251,4 @@ function callWithBackoff(func, maxRetries) {
  * Checks for a new version of the script at https://github.com/derekantrican/GAS-ICS-Sync/releases.
  * Will notify the user once if a new version was released.
  */
-function checkForUpdate(){
-  // No need to check if we can't alert anyway
-  if (email == "")
-    return;
-
-  var lastAlertedVersion = PropertiesService.getScriptProperties().getProperty("alertedForNewVersion");
-  try {
-    var thisVersion = 5.8;
-    var latestVersion = getLatestVersion();
-
-    if (latestVersion > thisVersion && latestVersion != lastAlertedVersion){
-      MailApp.sendEmail(email,
-        `Version ${latestVersion} of GAS-ICS-Sync is available! (You have ${thisVersion})`,
-        "You can see the latest release here: https://github.com/derekantrican/GAS-ICS-Sync/releases");
-
-      PropertiesService.getScriptProperties().setProperty("alertedForNewVersion", latestVersion);
-    }
-  }
-  catch (e){}
-
-  function getLatestVersion(){
-    var json_encoded = UrlFetchApp.fetch("https://api.github.com/repos/derekantrican/GAS-ICS-Sync/releases?per_page=1");
-    var json_decoded = JSON.parse(json_encoded);
-    var version = json_decoded[0]["tag_name"];
-    return Number(version);
-  }
-}
+function checkForUpdate(){ /* Disabled in this fork. */ }
