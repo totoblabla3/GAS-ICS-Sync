@@ -22,28 +22,51 @@
 *=========================================
 */
 
-// Calendar mappings: each row contains [source iCal URL, target Google Calendar ID].
-// In this fork the array is populated automatically from Script Properties at sync time.
-// Configure these in Apps Script → Project Settings → Script properties:
-//   YANDEX_ICS_URL     — secret iCal export URL from Yandex Calendar (not the HTML/embed URL).
+// Calendar mappings: each row contains [iCal URL property name, Google Calendar ID property name].
+// Add a new row for each Yandex calendar you want to synchronize.
+// Configure the actual values in Apps Script → Project Settings → Script properties:
+//   YANDEX_ICS_URL     — secret direct iCal export URL (not the HTML/embed URL).
 //   TARGET_CALENDAR_ID — ID of an existing secondary Google calendar you own,
 //                        found in its settings under "Integrate calendar" → "Calendar ID".
-// Example of the resulting mapping (placeholders only):
-//   [["https://calendar.360.yandex.ru/export/ics.xml?private_token=...", "calendar-id@group.calendar.google.com"]]
-// Do not paste the real secret URL into this array or commit it to source control.
-// Leave the array empty; loadSourceConfiguration() fills it automatically.
-var sourceCalendars = [];
+// Additional calendars: create additional properties with unique names, for example
+//   PERSONAL_ICS_URL and PERSONAL_CALENDAR_ID, and uncomment/add the corresponding row.
+// Multiple sources may point to the same target, but their event UIDs must not collide.
+// Do not put actual secret URLs into this array or commit them to source control.
+var sourceCalendars = [
+  ["YANDEX_ICS_URL", "TARGET_CALENDAR_ID"]
+  // ,["PERSONAL_ICS_URL", "PERSONAL_CALENDAR_ID"]
+];
+
 function loadSourceConfiguration() {
-  var props = PropertiesService.getScriptProperties();
-  var url = props.getProperty("YANDEX_ICS_URL");
-  var target = props.getProperty("TARGET_CALENDAR_ID");
-  if (!url || !/^https:\/\/calendar(?:\.360)?\.yandex\.ru\//i.test(url)) {
-    throw new Error("Configure a direct HTTPS Yandex iCal export URL in Script Properties.");
+  return resolveSourceConfiguration(sourceCalendars, PropertiesService.getScriptProperties());
+}
+
+function resolveSourceConfiguration(mappings, props) {
+  if (!Array.isArray(mappings) || mappings.length === 0) {
+    throw new Error("Configure at least one sourceCalendars mapping.");
   }
-  if (!target || target === "primary") {
-    throw new Error("Configure TARGET_CALENDAR_ID for a dedicated secondary calendar.");
-  }
-  return [[url, target]];
+  var seen = new Set();
+  return mappings.map(function(mapping, index) {
+    var row = index + 1;
+    if (!Array.isArray(mapping) || mapping.length !== 2 ||
+        mapping.some(function(key) { return typeof key !== "string" || !key.trim(); })) {
+      throw new Error("Invalid sourceCalendars mapping at row " + row + ".");
+    }
+    var url = (props.getProperty(mapping[0]) || "").trim();
+    var target = (props.getProperty(mapping[1]) || "").trim();
+    if (!/^https:\/\/calendar(?:\.360)?\.yandex\.ru\//i.test(url)) {
+      throw new Error("Missing or invalid direct HTTPS Yandex iCal URL at mapping row " + row + ".");
+    }
+    if (!target || target.toLowerCase() === "primary") {
+      throw new Error("Missing or invalid secondary calendar ID at mapping row " + row + ".");
+    }
+    var pair = JSON.stringify([url, target]);
+    if (seen.has(pair)) {
+      throw new Error("Duplicate source/target pair at mapping row " + row + ".");
+    }
+    seen.add(pair);
+    return [url, target];
+  });
 }
 
 var howFrequent = 15;                     // What interval (minutes) to run this script on to check for new events.  Any integer can be used, but will be rounded up to 5, 10, 15, 30 or to the nearest hour after that.. 60, 120, etc. 1440 (24 hours) is the maximum value.  Anything above that will be replaced with 1440.
@@ -173,8 +196,8 @@ function startSync(){
 }
 
 function runSync(){
-  sourceCalendars = condenseCalendarMap(loadSourceConfiguration());
-  for (var calendar of sourceCalendars){
+  var resolvedCalendars = condenseCalendarMap(loadSourceConfiguration());
+  for (var calendar of resolvedCalendars){
     //------------------------ Reset globals ------------------------
     calendarEvents = [];
     calendarEventsIds = [];

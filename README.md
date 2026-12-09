@@ -5,7 +5,16 @@
 Use a fresh standalone Apps Script project and copy **all** upstream .gs files from this fork, plus its appsscript.json manifest (enable manifest display in Project Settings). Enable the advanced Calendar service if necessary. Do not follow the original upstream copy link below: it contains the unmodified script.
 
 1. Create a dedicated, unshared secondary Google calendar and copy its Calendar ID from settings.
-2. In Apps Script Project Settings → Script properties, add `YANDEX_ICS_URL` (direct secret HTTPS iCal export URL from Yandex) and `TARGET_CALENDAR_ID` (the dedicated calendar ID).
+2. In Apps Script Project Settings → Script properties, add `YANDEX_ICS_URL` (direct secret HTTPS iCal export URL from Yandex) and `TARGET_CALENDAR_ID` (the dedicated calendar ID). In `Code.gs`, the `sourceCalendars` array refers to these **property names**, not their actual values. To synchronize more calendars, add their properties and one mapping per pair, for example:
+
+   ```javascript
+   var sourceCalendars = [
+     ["YANDEX_ICS_URL", "TARGET_CALENDAR_ID"],
+     ["PERSONAL_ICS_URL", "PERSONAL_CALENDAR_ID"]
+   ];
+   ```
+
+   Existing single-calendar settings continue to work without changes. Multiple sources can share a target if their event UIDs are distinct; for independently managed feeds, separate target calendars are recommended. Never put actual secret URLs in the array.
 3. Run `startSync` manually, review the consent scopes and execution log, and check titles/time zones and recurring events in the test calendar.
 4. Run `install` only after successful testing; the default interval is 15 minutes. No deployment is required. `uninstall` removes sync triggers.
 
