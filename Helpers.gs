@@ -629,11 +629,68 @@ function processEvent(event, calendarTz){
  * @param {string} calendarTz - The timezone of the target calendar
  * @return {?Calendar.Event} The Calendar.Event that will be added to the target calendar
  */
+function escapeCalendarHtml(value) {
+  return String(value).replace(/[&<>"']/g, function (ch) {
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
+  });
+}
+
+function calendarWebUrl(value) {
+  var url = String(value == null ? "" : value).trim();
+  return /^https?:\/\/[^\/?#\s<>"'\\]+(?:[\/?#][^\s<>"'\\]*)?$/i.test(url) ? url : "";
+}
+
+function linkCalendarDescription(value) {
+  var text = String(value == null ? "" : value);
+  var pattern = /https?:\/\/[^\s<>"'\\]+/gi;
+  var result = "", last = 0, match;
+  while ((match = pattern.exec(text)) !== null) {
+    var url = match[0].replace(/[.,;!?)\]]+$/, "");
+    if (!calendarWebUrl(url)) continue;
+    result += escapeCalendarHtml(text.slice(last, match.index));
+    result += '<a href="' + escapeCalendarHtml(url) + '">' + escapeCalendarHtml(url) + '</a>';
+    last = match.index + url.length;
+  }
+  return (result + escapeCalendarHtml(text.slice(last))).replace(/\r\n|\r|\n/g, "<br>");
+}
+
+function copyCalendarDetails(event, newEvent) {
+  var description = String(event.getFirstPropertyValue("description") || "");
+  var html = linkCalendarDescription(description);
+  var links = [];
+  var seen = new Set();
+  var existing = description.match(/https?:\/\/[^\s<>"'\\]+/gi) || [];
+  existing.forEach(function (value) {
+    seen.add(value.replace(/[.,;!?)\]]+$/, ""));
+  });
+  event.getAllProperties("conference").forEach(function (property) {
+    property.getValues().forEach(function (value) {
+      var url = calendarWebUrl(value);
+      if (url && !seen.has(url)) {
+        seen.add(url);
+        links.push('Видеовстреча: <a href="' + escapeCalendarHtml(url) + '">' + escapeCalendarHtml(url) + '</a>');
+      }
+    });
+  });
+  var sourceUrl = calendarWebUrl(event.getFirstPropertyValue("url"));
+  if (sourceUrl) {
+    newEvent.source = {url: sourceUrl, title: "Яндекс.Календарь"};
+    if (!seen.has(sourceUrl)) {
+      links.push('<a href="' + escapeCalendarHtml(sourceUrl) + '">Открыть исходное событие</a>');
+    }
+  }
+  if (links.length) html += (html ? "<br><br>" : "") + links.join("<br>");
+  if (html) newEvent.description = html;
+  if (event.hasProperty("location")) {
+    newEvent.location = String(event.getFirstPropertyValue("location") || "");
+  }
+}
+
 function createEvent(event, calendarTz){
   event.removeProperty('dtstamp');
   var icalEvent = new ICAL.Event(event);
 
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, icalEvent.toString(), Utilities.Charset.UTF_8).toString();
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, "details-v2\n" + icalEvent.toString(), Utilities.Charset.UTF_8).toString();
   if(calendarEventsMD5s.indexOf(digest) >= 0){
     Logger.log("Skipping unchanged event.");
     return;
@@ -675,7 +732,7 @@ function createEvent(event, calendarTz){
       newEvent.status = status;
   }
 
-  // Do not copy source links.
+  // Source URL and conference links are handled in copyCalendarDetails.
 
   if (event.hasProperty('sequence')){
     //newEvent.sequence = icalEvent.sequence; Currently disabled as it is causing issues with recurrence exceptions
@@ -693,7 +750,7 @@ function createEvent(event, calendarTz){
     newEvent.summary = "(" + calName + ") " + newEvent.summary;
   }
 
-  // Data minimization: omit descriptions, locations and conference links.
+  copyCalendarDetails(event, newEvent);
 
   var validVisibilityValues = ["default", "public", "private", "confidential"];
   if ( validVisibilityValues.includes(overrideVisibility.toLowerCase()) ) {
