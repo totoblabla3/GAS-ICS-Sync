@@ -189,15 +189,19 @@ function parseResponses(responses){
   for (var itm of responses){
     var resp = itm[0];
     var colorId = itm[1];
+    syncStage = "iCal syntax parsing";
     var jcalData = ICAL.parse(resp);
+    syncStage = "iCal component creation";
     var component = new ICAL.Component(jcalData);
 
+    syncStage = "iCal timezone registration";
     ICAL.helpers.updateTimezones(component);
     var vtimezones = component.getAllSubcomponents("vtimezone");
     for (var tz of vtimezones){
       ICAL.TimezoneService.register(tz);
     }
 
+    syncStage = "iCal event extraction";
     var allEvents = component.getAllSubcomponents("vevent");
     if (colorId != undefined)
       allEvents.forEach(function(event){event.addPropertyWithValue("color", colorId);});
@@ -218,9 +222,11 @@ function parseResponses(responses){
     }
   });
 
+  syncStage = "iCal event filtering";
   result = filterResults(result);
 
-  result.forEach(function(event){
+  result.forEach(function(event, index){
+    syncStage = "iCal UID/recurrence normalization #" + (index + 1);
     if (!event.hasProperty('uid')){
       event.updatePropertyWithValue('uid', Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, event.toString()).toString(), Utilities.Charset.UTF_8);
     }

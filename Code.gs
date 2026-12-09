@@ -179,6 +179,35 @@ var removedEvents = [];
 // Syncing logic can set this to true to cause the Google Apps Script "Executions" dashboard to report failure
 var reportOverallFailure = false;
 
+var syncStage = "initialization";
+
+function safeSyncError(error) {
+  var message = String(error && error.message || error || "");
+  var name = String(error && error.name || "");
+  // Only return fixed diagnostic labels, never raw exception text or stack.
+  if (/\bICAL is not defined\b/i.test(message)) return "ICAL_MISSING: check ical.js.gs";
+  if (/\bfilters is not defined\b/i.test(message)) return "FILTERS_MISSING: check filters.gs";
+  if (/\btzidreplace is not defined\b/i.test(message)) return "TIMEZONE_MAP_MISSING: check tzid.gs";
+  if (/updateTimezones is not a function/i.test(message)) return "ICAL_VERSION_MISMATCH: use ical.js.gs from this fork";
+  if (/invalid ical body/i.test(message)) return "ICS_UNBALANCED_COMPONENT";
+  if (/invalid parameters|missing parameter value|empty parameter name|no matching double quote/i.test(message)) return "ICS_INVALID_PROPERTY_PARAMETERS";
+  if (/invalid date-time value|invalid date value|could not extract integer|invalid time value|invalid date/i.test(message)) return "ICS_INVALID_DATE_OR_TIME";
+  if (/invalid duration/i.test(message)) return "ICS_INVALID_DURATION";
+  if (/invalid frequency|invalid byday|invalid wkst|malformed values|invalid byyearday|no possible occurrences/i.test(message)) return "ICS_INVALID_RECURRENCE";
+  if (/timezone must be|invalid time zone|invalid timezone/i.test(message)) return "ICS_INVALID_TIMEZONE";
+  if (/insufficient|permission|not authorized|forbidden|authorization/i.test(message)) return "AUTHORIZATION_OR_PERMISSION";
+  if (/quota|rate limit|too many|limit exceeded/i.test(message)) return "API_LIMIT";
+  if (/^Configure |^Missing or invalid |^Duplicate source\/target pair|^Invalid sourceCalendars mapping/i.test(message)) return "CONFIGURATION_INVALID";
+  if (/^Source feed unavailable/i.test(message)) return "SOURCE_UNAVAILABLE";
+  if (/^Target must be/i.test(message)) return "TARGET_INVALID";
+  if (/ParserError/i.test(name)) return "ICS_PARSER_ERROR";
+  if (name === "ReferenceError") return "REFERENCE_ERROR";
+  if (name === "TypeError") return "TYPE_ERROR";
+  if (name === "RangeError") return "RANGE_ERROR";
+  if (name === "SyntaxError") return "SYNTAX_ERROR";
+  return "UNCLASSIFIED_ERROR";
+}
+
 function startSync(){
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) {
@@ -189,14 +218,22 @@ function startSync(){
     runSync();
   } catch (e) {
     // External/API exceptions can contain private data or source URLs.
-    throw new Error("Sync failed. Check configuration and sanitized execution logs.");
+    throw new Error("Sync failed at " + syncStage + ": " + safeSyncError(e));
   } finally {
     lock.releaseLock();
   }
 }
 
 function runSync(){
+  syncStage = "configuration";
   var resolvedCalendars = condenseCalendarMap(loadSourceConfiguration());
+  syncStage = "dependency check";
+  if (typeof ICAL === "undefined") throw new ReferenceError("ICAL is not defined");
+  if (typeof filters === "undefined") throw new ReferenceError("filters is not defined");
+  if (typeof tzidreplace === "undefined") throw new ReferenceError("tzidreplace is not defined");
+  if (!ICAL.helpers || typeof ICAL.helpers.updateTimezones !== "function") {
+    throw new TypeError("ICAL.helpers.updateTimezones is not a function");
+  }
   for (var calendar of resolvedCalendars){
     //------------------------ Reset globals ------------------------
     calendarEvents = [];
@@ -210,6 +247,7 @@ function runSync(){
     var vevents;
 
     //------------------------ Fetch URL items ------------------------
+    syncStage = "source fetch";
     var responses = fetchSourceCalendars(sourceCalendarURLs);
     if (responses.length !== sourceCalendarURLs.length) {
       throw new Error("Source feed unavailable; no changes made for this target.");
@@ -217,12 +255,14 @@ function runSync(){
     Logger.log("Syncing " + responses.length + " source feed(s).");
 
     //------------------------ Get target calendar information------------------------
+    syncStage = "target verification";
     var targetCalendar = setupTargetCalendar(targetCalendarName);
     targetCalendarId = targetCalendar.id;
     Logger.log("Target calendar verified.");
 
     //------------------------ Parse existing events --------------------------
     if(addEventsToCalendar || modifyExistingEvents || removeEventsFromCalendar){
+      syncStage = "existing event lookup";
       var eventList =
         callWithBackoff(function(){
             return Calendar.Events.list(targetCalendarId, {showDeleted: false, privateExtendedProperty: "fromGAS=true", maxResults: 2500});
@@ -246,6 +286,7 @@ function runSync(){
       }
 
       //------------------------ Parse ical events --------------------------
+      syncStage = "iCal parsing";
       vevents = parseResponses(responses, icsEventsIds);
       Logger.log("Parsed " + vevents.length + " events from ical sources");
     }
@@ -253,12 +294,15 @@ function runSync(){
     //------------------------ Process ical events ------------------------
     if (addEventsToCalendar || modifyExistingEvents){
       Logger.log("Processing " + vevents.length + " events");
+      syncStage = "calendar timezone lookup";
       var calendarTz =
         callWithBackoff(function(){
           return Calendar.Settings.get("timezone").value;
         }, defaultMaxRetries);
 
-      vevents.forEach(function(e){
+      syncStage = "event processing";
+      vevents.forEach(function(e, index){
+        syncStage = "event processing #" + (index + 1);
         processEvent(e, calendarTz);
       });
 
@@ -268,6 +312,7 @@ function runSync(){
     //------------------------ Remove old events from calendar ------------------------
     if(removeEventsFromCalendar){
       Logger.log("Checking " + calendarEvents.length + " events for removal");
+      syncStage = "event cleanup";
       processEventCleanup();
       Logger.log("Done checking events for removal");
     }
@@ -275,6 +320,7 @@ function runSync(){
 
     //------------------------ Add Recurring Event Instances ------------------------
     Logger.log("Processing " + recurringEvents.length + " Recurrence Instances!");
+    syncStage = "recurrence processing";
     for (var recEvent of recurringEvents){
       processEventInstance(recEvent);
     }
