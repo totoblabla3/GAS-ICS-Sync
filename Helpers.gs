@@ -571,6 +571,59 @@ function modifyRecurrenceStart(event, referenceDate, filterParameter) {
  * @param {ICAL.Component} event - The event to process
  * @param {string} calendarTz - The timezone of the target calendar
  */
+function prioritizeEvents(events, nowSeconds) {
+  // Sort a new array; do not modify event data or recurrence dependencies.
+  var week = 7 * 24 * 60 * 60;
+  return events.map(function(component, index) {
+    var group = 5, order = 0;
+    try {
+      var event = new ICAL.Event(component);
+      var start = event.startDate.toUnixTime();
+      var end = event.endDate.toUnixTime();
+      if (!Number.isFinite(start) || !Number.isFinite(end)) {
+        return {component: component, group: group, order: order, index: index};
+      }
+      var ongoing = start <= nowSeconds && end >= nowSeconds;
+      // A recurring master can represent current meetings even when DTSTART is years old.
+      // An RRULE without UNTIL might still be active (COUNT is not expanded here).
+      var possibleActiveSeries = false;
+      if (start < nowSeconds && !component.hasProperty("recurrence-id")) {
+        var rules = component.getAllProperties("rrule");
+        possibleActiveSeries = rules.some(function(prop) {
+          var rule = prop.getFirstValue();
+          return rule && (!rule.until || rule.until.toUnixTime() >= nowSeconds);
+        });
+        if (!possibleActiveSeries) {
+          possibleActiveSeries = component.getAllProperties("rdate").some(function(prop) {
+            return prop.getValues().some(function(value) {
+              var time = value.start || value;
+              return time && typeof time.toUnixTime === "function" && time.toUnixTime() >= nowSeconds;
+            });
+          });
+        }
+      }
+      if (ongoing) {
+        group = 0; order = -start;
+      } else if (possibleActiveSeries) {
+        group = 1; order = nowSeconds;
+      } else if (start >= nowSeconds && start <= nowSeconds + week) {
+        group = 1; order = start;
+      } else if (end < nowSeconds && end >= nowSeconds - week) {
+        group = 2; order = -start;
+      } else if (start >= nowSeconds) {
+        group = 3; order = start;
+      } else {
+        group = 4; order = -start;
+      }
+    } catch (e) {
+      // Unsortable events remain in the queue, where normal processing diagnoses them.
+    }
+    return {component: component, group: group, order: order, index: index};
+  }).sort(function(a, b) {
+    return a.group - b.group || a.order - b.order || a.index - b.index;
+  }).map(function(entry) { return entry.component; });
+}
+
 function processEvent(event, calendarTz){
   //------------------------ Create the event object ------------------------
   var newEvent = createEvent(event, calendarTz);

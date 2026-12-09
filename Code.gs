@@ -300,6 +300,9 @@ function runSync(){
           return Calendar.Settings.get("timezone").value;
         }, defaultMaxRetries);
 
+      syncStage = "event prioritization";
+      vevents = prioritizeEvents(vevents, Date.now() / 1000);
+      Logger.log("Prioritized current and upcoming events before historical events.");
       syncStage = "event processing";
       vevents.forEach(function(e, index){
         syncStage = "event processing #" + (index + 1);
