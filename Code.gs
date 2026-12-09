@@ -22,7 +22,16 @@
 *=========================================
 */
 
-// Credentials and destination are configured in Script Properties, never in source control.
+// Calendar mappings: each row contains [source iCal URL, target Google Calendar ID].
+// In this fork the array is populated automatically from Script Properties at sync time.
+// Configure these in Apps Script → Project Settings → Script properties:
+//   YANDEX_ICS_URL     — secret iCal export URL from Yandex Calendar (not the HTML/embed URL).
+//   TARGET_CALENDAR_ID — ID of an existing secondary Google calendar you own,
+//                        found in its settings under "Integrate calendar" → "Calendar ID".
+// Example of the resulting mapping (placeholders only):
+//   [["https://calendar.360.yandex.ru/export/ics.xml?private_token=...", "calendar-id@group.calendar.google.com"]]
+// Do not paste the real secret URL into this array or commit it to source control.
+// Leave the array empty; loadSourceConfiguration() fills it automatically.
 var sourceCalendars = [];
 function loadSourceConfiguration() {
   var props = PropertiesService.getScriptProperties();
